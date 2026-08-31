@@ -1,57 +1,34 @@
 from hashlib import sha512
 from math import factorial
 from pathlib import Path
+from Permutation import *
 from random import randint
 from typing import Self
 
-type Permutation = tuple[int, ...]
 
-
-class NonNegativeInt(int):
+class State(NonNegativeInt):
     def __new__(cls, num: int) -> Self:
-        assert num >= 0, 'Expected a non-negative integer for parameter "num". Encountered %d.' % num
-        return int.__new__(cls, num)
+        assert 0 <= num < number_of_states, 'Expected an integer in [0,%d) for parameter "num". Encountered %d.' % (number_of_states, num)
+        return super().__new__(cls, num)
 
 
-class PositiveInt(NonNegativeInt):
-    def __new__(cls, num: int) -> Self:
-        assert num > 0, 'Expected a positive integer for parameter "num". Encountered %d.' % num
-        return int.__new__(cls, num)
+number_of_states: PositiveInt
+state: State
 
 
-PERMUTATION_LENGTH = PositiveInt(32)
+def set_number_of_states(num: PositiveInt) -> None:
+    global number_of_states
+    number_of_states = num
+    return None
 
 
-class PermutationInt(NonNegativeInt):
-    def __new__(cls, num: int) -> Self:
-        assert 0 <= num < factorial(PERMUTATION_LENGTH), 'Expected an integer in [0, %d) for parameter "num". Encountered %d.' % (
-            factorial(PERMUTATION_LENGTH),
-            num,
-        )
-        return int.__new__(cls, num)
+def initialise_state() -> None:
+    global state
+    state = State(randint(0, number_of_states - 1))
+    return None
 
 
-class PermutationStr(str):
-    def __new__(cls, string: str) -> Self:
-        assert len(string) == PERMUTATION_LENGTH, 'Expected a string of length %d. Encountered a string "%s" of length %d.' % (
-            PERMUTATION_LENGTH,
-            string,
-            len(string),
-        )
-        return str.__new__(cls, string)
-
-
-class State(PositiveInt):
-    def __new__(cls, num: int) -> Self:
-        assert 0 <= num < STATE_SIZE, 'Expected an integer in [0,%d) for parameter "num". Encountered %d.' % (STATE_SIZE, num)
-        return int.__new__(cls, num)
-
-
-STATE_SIZE = PositiveInt(2**24)
-state = State(randint(0, STATE_SIZE - 1))
-
-
-def int_size_bytes(num: NonNegativeInt) -> PositiveInt:
+def size_of_int_in_bytes(num: NonNegativeInt) -> PositiveInt:
     if num == 0:
         return PositiveInt(1)
     return PositiveInt((num.bit_length() + 7) // 8)
@@ -63,50 +40,33 @@ def int_to_bytes(num: NonNegativeInt, length: PositiveInt) -> bytes:
 
 def get_pseudorandom_int() -> PermutationInt:
     global state
-    pseudorandom_hexadecimal = sha512(int_to_bytes(state, int_size_bytes(STATE_SIZE))).hexdigest()
-    pseudorandom_decimal = int(pseudorandom_hexadecimal, 16)
-    state = State((state + 1) % STATE_SIZE)
-    return PermutationInt(pseudorandom_decimal % factorial(PERMUTATION_LENGTH))
+    state_in_bytes = int_to_bytes(state, size_of_int_in_bytes(number_of_states))
+    pseudorandom_in_hexadecimal = sha512(state_in_bytes).hexdigest()
+    pseudorandom_in_decimal = int(pseudorandom_in_hexadecimal, 16)
+    state = State((state + 1) % number_of_states)
+    return PermutationInt(pseudorandom_in_decimal % factorial(permutation_length))
 
 
-def int_to_permutation(num: PermutationInt) -> Permutation:
-    # see https://en.wikipedia.org/wiki/Lehmer_code for algorithm details
-    remaining = [*range(PERMUTATION_LENGTH)]
-    remainder = num
-    indices: list[int] = []
-
-    for i in range(PERMUTATION_LENGTH - 1, -1, -1):
-        index, remainder = divmod(remainder, factorial(i))
-        indices.append(remaining.pop(index))
-
-    return tuple(indices)
+def get_pseudorandom_permutation() -> Permutation:
+    seed = get_pseudorandom_int()
+    return int_to_permutation(seed)
 
 
-def permute(permutation: Permutation, string: PermutationStr) -> PermutationStr:
-    permuted_string = ""
-    for index in permutation:
-        permuted_string += string[index]
-    return PermutationStr(permuted_string)
-
-
-def apply_n_random_permutations(n: PositiveInt, string: PermutationStr) -> PermutationStr:
+def apply_n_pseudorandom_permutations(n: PositiveInt, string: PermutationStr) -> PermutationStr:
     for _ in range(n):
-        seed = get_pseudorandom_int()
-        permutation = int_to_permutation(seed)
+        permutation = get_pseudorandom_permutation()
         string = permute(permutation, string)
     return string
 
 
 def apply_n_random_permutations_fast(n: PositiveInt, string: PermutationStr) -> PermutationStr:
-    PERMUTATION_INT_SIZE_BYTES = int_size_bytes(NonNegativeInt(factorial(PERMUTATION_LENGTH) - 1))
+    current_directory_path = Path(__file__).parent
+    precompute_file_path = Path(
+        "%s\\permutation_length_%d_number_of_states_%d_precompute.bin" % (current_directory_path, permutation_length, number_of_states)
+    )
+    size_of_permutation_in_bytes = size_of_int_in_bytes(NonNegativeInt(factorial(permutation_length) - 1))
 
-    def compose_permutations(permutation_1: Permutation, permutation_2: Permutation) -> Permutation:
-        permuted_indices: list[int] = []
-        for index in permutation_1:
-            permuted_indices.append(permutation_2[index])
-        return tuple(permuted_indices)
-
-    def make_precompute_file(file_path: Path) -> None:
+    def make_precompute_file() -> None:
         def reset_state() -> State:
             global state
             save_state = state
@@ -118,85 +78,58 @@ def apply_n_random_permutations_fast(n: PositiveInt, string: PermutationStr) -> 
             state = save_state
             return None
 
-        # see https://en.wikipedia.org/wiki/Factorial_number_system for algorithm details
-        def permutation_to_int(permutation: Permutation) -> PermutationInt:
-            remainder = [*range(len(permutation))]
-            permutation_int = 0
-            for i in range(len(permutation)):
-                index = remainder.index(permutation[i])
-                remainder.pop(index)
-                permutation_int += index * factorial(len(permutation) - i - 1)
-            return PermutationInt(permutation_int)
-
         save_state = reset_state()
-        cumulative_permutation: Permutation = tuple(range(PERMUTATION_LENGTH))
-        with file_path.open("wb") as file:
-            for _ in range(STATE_SIZE + 1):
+        cumulative_permutation: Permutation = Permutation(tuple(range(permutation_length)))
+        with precompute_file_path.open("wb") as file:
+            for _ in range(number_of_states + 1):
                 cumulative_permutation_int = permutation_to_int(cumulative_permutation)
-                file.write(int_to_bytes(cumulative_permutation_int, PERMUTATION_INT_SIZE_BYTES))
-                seed = get_pseudorandom_int()
-                next_permutation = int_to_permutation(seed)
+                file.write(int_to_bytes(cumulative_permutation_int, size_of_permutation_in_bytes))
+                next_permutation = get_pseudorandom_permutation()
                 cumulative_permutation = compose_permutations(next_permutation, cumulative_permutation)
         restore_state(save_state)
         return None
 
-    def get_permutation_at_index(file_path: Path, index: NonNegativeInt) -> Permutation:
-        assert index <= STATE_SIZE, 'Expected an integer in [0,%d] for parameter "index". Encountered %d' % (STATE_SIZE, index)
-        with file_path.open("rb") as file:
-            file.seek(index * PERMUTATION_INT_SIZE_BYTES)
-            permutation_bytes = file.read(PERMUTATION_INT_SIZE_BYTES)
+    def get_permutation_at_index_in_file(index: NonNegativeInt) -> Permutation:
+        assert index <= number_of_states, 'Expected an integer in [0,%d] for parameter "index". Encountered %d' % (number_of_states, index)
+        with precompute_file_path.open("rb") as file:
+            file.seek(index * size_of_permutation_in_bytes)
+            permutation_bytes = file.read(size_of_permutation_in_bytes)
             permutation_int = PermutationInt.from_bytes(permutation_bytes)
         return int_to_permutation(permutation_int)
 
-    def permutation_inverse(permutation: Permutation) -> Permutation:
-        indices: list[int] = []
-        for i in range(PERMUTATION_LENGTH):
-            indices.append(permutation.index(i))
-        return tuple(indices)
-
-    def apply_permutation_n_times_fast(permutation: Permutation, n: NonNegativeInt, string: PermutationStr) -> PermutationStr:
-        while n > 0:
-            if n % 2 == 1:
-                string = permute(permutation, string)
-            permutation = compose_permutations(permutation, permutation)
-            n = NonNegativeInt(n // 2)
-        return string
-
-    def get_permutations_between_indices(file_path: Path, index_1: NonNegativeInt, index_2: PositiveInt) -> Permutation:
+    def get_composed_permutation_between_indices_in_file(index_1: NonNegativeInt, index_2: PositiveInt) -> Permutation:
         assert index_1 < index_2, 'Expected parameter "index_1" to be less than parameter "index_2". Encountered %d >= %d.' % (index_1, index_2)
-        numerator = get_permutation_at_index(precompute_file_path, index_2)
-        denominator = get_permutation_at_index(precompute_file_path, index_1)
-        composed_permutations = compose_permutations(numerator, permutation_inverse(denominator))
+        numerator = get_permutation_at_index_in_file(index_2)
+        denominator = get_permutation_at_index_in_file(index_1)
+        composed_permutations = compose_permutations(numerator, inverse_permutation(denominator))
         return composed_permutations
 
-    current_directory_path = Path(__file__).parent
-    precompute_file_path = Path("%s\\permutation_length_%d_state_size_%d_precompute.bin" % (current_directory_path, PERMUTATION_LENGTH, STATE_SIZE))
     if not precompute_file_path.exists():
-        make_precompute_file(precompute_file_path)
+        make_precompute_file()
 
     assert precompute_file_path.exists(), "Precompute file failed to be created at %s" % precompute_file_path
     assert (
-        precompute_file_path.stat().st_size == (STATE_SIZE + 1) * PERMUTATION_INT_SIZE_BYTES
+        precompute_file_path.stat().st_size == (number_of_states + 1) * size_of_permutation_in_bytes
     ), "Expected precompute file to contain %d bytes. Encountered precompute file of %d bytes." % (
+        (number_of_states + 1) * size_of_permutation_in_bytes,
         precompute_file_path.stat().st_size,
-        (STATE_SIZE + 1) * PERMUTATION_INT_SIZE_BYTES,
     )
 
-    if state + n < STATE_SIZE:
-        composed_permutations = get_permutations_between_indices(precompute_file_path, state, PositiveInt(state + n))
+    if state + n < number_of_states:
+        composed_permutations = get_composed_permutation_between_indices_in_file(state, PositiveInt(state + n))
         return permute(composed_permutations, string)
 
-    permutations_to_end = get_permutations_between_indices(precompute_file_path, state, STATE_SIZE)
+    permutations_to_end = get_composed_permutation_between_indices_in_file(state, number_of_states)
     string = permute(permutations_to_end, string)
 
-    quotient, remainder = divmod(n - (STATE_SIZE - state), STATE_SIZE)
+    quotient, remainder = divmod(n - (number_of_states - state), number_of_states)
 
-    all_composed = get_permutation_at_index(precompute_file_path, NonNegativeInt(STATE_SIZE))
-    string = apply_permutation_n_times_fast(all_composed, NonNegativeInt(quotient), string)
+    all_composed = get_permutation_at_index_in_file(NonNegativeInt(number_of_states))
+    string = permute_n_times_fast(all_composed, NonNegativeInt(quotient), string)
 
     if remainder == 0:
         return string
-    remainder_composed = get_permutations_between_indices(precompute_file_path, NonNegativeInt(0), PositiveInt(remainder))
+    remainder_composed = get_composed_permutation_between_indices_in_file(NonNegativeInt(0), PositiveInt(remainder))
     return permute(remainder_composed, string)
 
 
@@ -204,14 +137,14 @@ def check_n_k_times(n: PositiveInt, k: PositiveInt, flag: PermutationStr) -> lis
     global state
     permuted_flags: list[PermutationStr] = []
     for _ in range(k):
-        state = State(randint(0, STATE_SIZE - 1))
+        state = State(randint(0, number_of_states - 1))
         permuted_flags.append(apply_n_random_permutations_fast(n, flag))
     return permuted_flags
 
 
 def get_input(prompt: str) -> PositiveInt:
     user_input = input(prompt)
-    assert user_input.isnumeric() and int(user_input), 'Expected a positive integer for input "n". Encountered %s.' % user_input
+    assert user_input.isnumeric() and int(user_input) > 0, 'Expected a positive integer for input "n". Encountered %s.' % user_input
     return PositiveInt(int(user_input))
 
 
@@ -221,8 +154,10 @@ def show(strings: list[PermutationStr]) -> None:
 
 
 def main() -> None:
+    set_number_of_states(PositiveInt(2**24))
+    initialise_state()
+
     flag = PermutationStr("grifflesCTF{abcdefghijklmnopqrs}")  # REDACTED
-    # flag = PermutationStr("ABCDEFG")
     print("===== PRNC =====")
     user_input = get_input("n = ")
     show(check_n_k_times(user_input, PositiveInt(5), flag))
